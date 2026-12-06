@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Service inventory</title>
+<style>
+:root{
+  --ink:#1c2321; --muted:#5d6b66; --line:#d5dcd8; --canvas:#eef1ef; --panel:#fff;
+  --accent:#0d6b5a; --accent-ink:#fff; --danger:#a63a2b;
+  --ok:#1f7a4d; --warn:#a86a00; --dep:#6a5a8c; --ret:#6b6f6e;
+  font-family: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+@media (prefers-color-scheme: dark){
+  :root{--ink:#e6ece9;--muted:#9aa8a2;--line:#33403b;--canvas:#141a18;--panel:#1c2421;--accent:#3fb59d;--accent-ink:#0c1512;--danger:#e0735f;--ok:#4cc58a;--warn:#e0a53a;--dep:#a99bd0;--ret:#98a09d}
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--canvas);color:var(--ink);line-height:1.5}
+main{max-width:1100px;margin:0 auto;padding:32px 20px 64px}
+header{display:flex;justify-content:space-between;align-items:end;gap:16px;flex-wrap:wrap;margin-bottom:20px}
+h1{margin:0;font-size:1.75rem;font-weight:600;letter-spacing:-.01em}
+.count{color:var(--muted);font-size:.9rem}
+button,input,select,textarea{font:inherit;color:inherit}
+.btn{background:var(--accent);color:var(--accent-ink);border:0;border-radius:6px;padding:8px 14px;cursor:pointer;font-weight:500}
+.btn.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
+.btn.danger{background:transparent;color:var(--danger);border:1px solid var(--line)}
+.btn.sm{padding:4px 10px;font-size:.85rem}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.filters{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:16px}
+.filters input,.filters select,dialog input,dialog select,dialog textarea{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:8px 10px}
+.filters input{flex:1;min-width:220px}
+.table-wrap{background:var(--panel);border:1px solid var(--line);border-radius:8px;overflow-x:auto}
+table{width:100%;border-collapse:collapse;min-width:720px}
+th,td{text-align:left;padding:12px 14px;border-bottom:1px solid var(--line);vertical-align:top}
+tr:last-child td{border-bottom:0}
+th{font-weight:500;color:var(--muted);font-size:.85rem}
+td .name{font-weight:600}
+td .desc{color:var(--muted);font-size:.88rem;max-width:380px}
+a{color:var(--accent)}
+.status{display:inline-flex;align-items:center;gap:6px;font-size:.9rem}
+.status::before{content:"";width:8px;height:8px;border-radius:50%;background:currentColor}
+.s-active{color:var(--ok)}.s-degraded{color:var(--warn)}.s-deprecated{color:var(--dep)}.s-retired{color:var(--ret)}
+.tag{display:inline-block;border:1px solid var(--line);border-radius:4px;padding:0 6px;font-size:.78rem;margin:2px 4px 0 0;color:var(--muted)}
+.env{font-weight:500}
+.actions{white-space:nowrap;display:flex;gap:6px}
+.empty{padding:40px 20px;text-align:center;color:var(--muted)}
+dialog{border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--ink);padding:0;width:min(520px,94vw)}
+dialog::backdrop{background:rgba(0,0,0,.4)}
+form{padding:22px;display:grid;gap:12px}
+form h2{margin:0 0 4px;font-size:1.2rem}
+label{display:grid;gap:4px;font-size:.88rem;color:var(--muted)}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.err{color:var(--danger);font-size:.9rem;min-height:1.2em}
+.foot{display:flex;justify-content:flex-end;gap:8px}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>Service inventory</h1>
+      <div class="count" id="count"></div>
+    </div>
+    <button class="btn" id="add">Add service</button>
+  </header>
+
+  <div class="filters">
+    <input id="q" type="search" placeholder="Search by name, owner, tag" aria-label="Search services">
+    <select id="env" aria-label="Environment">
+      <option value="">All environments</option>
+      <option>dev</option><option>staging</option><option>prod</option>
+    </select>
+    <select id="status" aria-label="Status">
+      <option value="">All statuses</option>
+      <option>active</option><option>degraded</option><option>deprecated</option><option>retired</option>
+    </select>
+  </div>
+
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Service</th><th>Owner</th><th>Environment</th><th>Status</th><th></th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <div class="empty" id="empty" hidden>No services match. Add one or clear the filters.</div>
+  </div>
+</main>
+
+<dialog id="dlg">
+  <form id="form" method="dialog">
+    <h2 id="dlg-title">Add service</h2>
+    <label>Name <input name="name" required maxlength="100"></label>
+    <div class="row">
+      <label>Owner <input name="owner" required maxlength="100"></label>
+      <label>Environment
+        <select name="environment"><option>dev</option><option>staging</option><option>prod</option></select>
+      </label>
+    </div>
+    <div class="row">
+      <label>Status
+        <select name="status"><option>active</option><option>degraded</option><option>deprecated</option><option>retired</option></select>
+      </label>
+      <label>Tags (comma separated) <input name="tags" placeholder="payments, python"></label>
+    </div>
+    <label>URL <input name="url" type="url" placeholder="https://"></label>
+    <label>Repository <input name="repo" type="url" placeholder="https://"></label>
+    <label>Description <textarea name="description" rows="3"></textarea></label>
+    <div class="err" id="err" role="alert"></div>
+    <div class="foot">
+      <button type="button" class="btn ghost" id="cancel">Cancel</button>
+      <button type="submit" class="btn">Save service</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let editingId = null, timer;
+
+async function api(path, opts = {}) {
+  const res = await fetch("/api" + path, {headers: {"Content-Type": "application/json"}, ...opts});
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    const d = body.detail;
+    throw new Error(Array.isArray(d) ? d.map(e => e.loc.slice(1).join(".") + ": " + e.msg).join("; ") : d || res.statusText);
+  }
+  return res.status === 204 ? null : res.json();
+}
+
+async function load() {
+  const p = new URLSearchParams();
+  if ($("#q").value) p.set("q", $("#q").value);
+  if ($("#env").value) p.set("environment", $("#env").value);
+  if ($("#status").value) p.set("status", $("#status").value);
+  const items = await api("/services?" + p);
+  $("#count").textContent = items.length + (items.length === 1 ? " service" : " services");
+  $("#empty").hidden = items.length > 0;
+  $("#rows").innerHTML = items.map(s => `
+    <tr>
+      <td>
+        <div class="name">${s.url ? `<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.name)}</a>` : esc(s.name)}</div>
+        <div class="desc">${esc(s.description)}</div>
+        <div>${s.tags.map(t => `<span class="tag">${esc(t)}</span>`).join("")}</div>
+      </td>
+      <td>${esc(s.owner)}</td>
+      <td class="env">${esc(s.environment)}</td>
+      <td><span class="status s-${s.status}">${esc(s.status)}</span></td>
+      <td><div class="actions">
+        <button class="btn ghost sm" data-edit="${s.id}">Edit</button>
+        <button class="btn danger sm" data-del="${s.id}" data-name="${esc(s.name)}">Delete</button>
+      </div></td>
+    </tr>`).join("");
+}
+
+function openForm(svc) {
+  editingId = svc?.id ?? null;
+  $("#dlg-title").textContent = svc ? "Edit service" : "Add service";
+  const f = $("#form");
+  f.reset();
+  $("#err").textContent = "";
+  if (svc) {
+    for (const k of ["name","owner","environment","status","url","repo","description"]) f[k].value = svc[k] ?? "";
+    f.tags.value = svc.tags.join(", ");
+  }
+  $("#dlg").showModal();
+}
+
+$("#add").onclick = () => openForm();
+$("#cancel").onclick = () => $("#dlg").close();
+
+$("#form").onsubmit = async e => {
+  e.preventDefault();
+  const f = e.target;
+  const body = {
+    name: f.name.value.trim(), owner: f.owner.value.trim(),
+    environment: f.environment.value, status: f.status.value,
+    url: f.url.value.trim() || null, repo: f.repo.value.trim() || null,
+    description: f.description.value.trim(),
+    tags: f.tags.value.split(",").map(t => t.trim()).filter(Boolean),
+  };
+  try {
+    await api(editingId ? "/services/" + editingId : "/services",
+              {method: editingId ? "PUT" : "POST", body: JSON.stringify(body)});
+    $("#dlg").close();
+    load();
+  } catch (err) { $("#err").textContent = err.message; }
+};
+
+$("#rows").onclick = async e => {
+  const edit = e.target.dataset.edit, del = e.target.dataset.del;
+  if (edit) openForm(await api("/services/" + edit));
+  if (del && confirm(`Delete ${e.target.dataset.name}?`)) {
+    await api("/services/" + del, {method: "DELETE"});
+    load();
+  }
+};
+
+$("#q").oninput = () => { clearTimeout(timer); timer = setTimeout(load, 200); };
+$("#env").onchange = $("#status").onchange = load;
+load();
+</script>
+</body>
+</html>
