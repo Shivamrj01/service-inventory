@@ -1,31 +1,21 @@
-import json
 import sqlite3
 from contextlib import contextmanager
-from typing import Literal
+from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 DB_PATH = "inventory.db"
 
-Environment = Literal["dev", "staging", "prod"]
-Status = Literal["active", "degraded", "deprecated", "retired"]
 
-
-class ServiceIn(BaseModel):
+class ProductIn(BaseModel):
     name: str = Field(min_length=1, max_length=100)
-    owner: str = Field(min_length=1, max_length=100)
-    environment: Environment = "dev"
-    status: Status = "active"
-    url: str | None = None
-    repo: str | None = None
-    description: str = ""
-    tags: list[str] = []
+    quantity: int = Field(ge=0)
+    price: float = Field(ge=0, allow_inf_nan=False)
 
 
-class Service(ServiceIn):
+class Product(ProductIn):
     id: int
 
 
@@ -43,105 +33,82 @@ def db():
 def init_db():
     with db() as conn:
         conn.execute(
-            """CREATE TABLE IF NOT EXISTS services (
+            """CREATE TABLE IF NOT EXISTS products (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL,
-                owner TEXT NOT NULL,
-                environment TEXT NOT NULL,
-                status TEXT NOT NULL,
-                url TEXT,
-                repo TEXT,
-                description TEXT NOT NULL DEFAULT '',
-                tags TEXT NOT NULL DEFAULT '[]',
-                UNIQUE (name, environment)
+                name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                quantity INTEGER NOT NULL CHECK (quantity >= 0),
+                price REAL NOT NULL CHECK (price >= 0)
             )"""
         )
 
 
-def row_to_service(row: sqlite3.Row) -> Service:
-    d = dict(row)
-    d["tags"] = json.loads(d["tags"])
-    return Service(**d)
-
-
-app = FastAPI(title="Service Inventory", version="0.1.0")
+app = FastAPI(title="Product Inventory", version="0.1.0")
 init_db()
 
 
-@app.get("/api/services", response_model=list[Service])
-def list_services(
-    q: str | None = Query(None, description="Search name, owner, description, tags"),
-    environment: Environment | None = None,
-    status: Status | None = None,
-):
-    sql, args = "SELECT * FROM services WHERE 1=1", []
-    if environment:
-        sql += " AND environment = ?"
-        args.append(environment)
-    if status:
-        sql += " AND status = ?"
-        args.append(status)
+@app.get("/api/products", response_model=list[Product])
+def list_products(q: str | None = Query(None, description="Search product names")):
+    sql, args = "SELECT * FROM products", []
     if q:
-        sql += " AND (name LIKE ? OR owner LIKE ? OR description LIKE ? OR tags LIKE ?)"
-        args += [f"%{q}%"] * 4
+        sql += " WHERE name LIKE ?"
+        args.append(f"%{q}%")
     sql += " ORDER BY name COLLATE NOCASE"
     with db() as conn:
-        return [row_to_service(r) for r in conn.execute(sql, args)]
+        return [dict(row) for row in conn.execute(sql, args)]
 
 
-@app.get("/api/services/{service_id}", response_model=Service)
-def get_service(service_id: int):
+@app.get("/api/products/{product_id}", response_model=Product)
+def get_product(product_id: int):
     with db() as conn:
-        row = conn.execute("SELECT * FROM services WHERE id = ?", (service_id,)).fetchone()
+        row = conn.execute("SELECT * FROM products WHERE id = ?", (product_id,)).fetchone()
     if not row:
-        raise HTTPException(404, "Service not found")
-    return row_to_service(row)
+        raise HTTPException(404, "Product not found")
+    return dict(row)
 
 
-@app.post("/api/services", response_model=Service, status_code=201)
-def create_service(body: ServiceIn):
+@app.post("/api/products", response_model=Product, status_code=201)
+def create_product(body: ProductIn):
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(422, "Product name cannot be blank")
     try:
         with db() as conn:
             cur = conn.execute(
-                """INSERT INTO services (name, owner, environment, status, url, repo, description, tags)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                (body.name, body.owner, body.environment, body.status, body.url,
-                 body.repo, body.description, json.dumps(body.tags)),
+                "INSERT INTO products (name, quantity, price) VALUES (?, ?, ?)",
+                (name, body.quantity, body.price),
             )
             new_id = cur.lastrowid
     except sqlite3.IntegrityError:
-        raise HTTPException(409, f"'{body.name}' already exists in {body.environment}")
-    return get_service(new_id)
+        raise HTTPException(409, f"'{name}' already exists")
+    return get_product(new_id)
 
 
-@app.put("/api/services/{service_id}", response_model=Service)
-def update_service(service_id: int, body: ServiceIn):
+@app.put("/api/products/{product_id}", response_model=Product)
+def update_product(product_id: int, body: ProductIn):
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(422, "Product name cannot be blank")
     try:
         with db() as conn:
             cur = conn.execute(
-                """UPDATE services SET name=?, owner=?, environment=?, status=?, url=?,
-                   repo=?, description=?, tags=? WHERE id=?""",
-                (body.name, body.owner, body.environment, body.status, body.url,
-                 body.repo, body.description, json.dumps(body.tags), service_id),
+                "UPDATE products SET name=?, quantity=?, price=? WHERE id=?",
+                (name, body.quantity, body.price, product_id),
             )
             if cur.rowcount == 0:
-                raise HTTPException(404, "Service not found")
+                raise HTTPException(404, "Product not found")
     except sqlite3.IntegrityError:
-        raise HTTPException(409, f"'{body.name}' already exists in {body.environment}")
-    return get_service(service_id)
+        raise HTTPException(409, f"'{name}' already exists")
+    return get_product(product_id)
 
 
-@app.delete("/api/services/{service_id}", status_code=204)
-def delete_service(service_id: int):
+@app.delete("/api/products/{product_id}", status_code=204)
+def delete_product(product_id: int):
     with db() as conn:
-        cur = conn.execute("DELETE FROM services WHERE id = ?", (service_id,))
+        cur = conn.execute("DELETE FROM products WHERE id = ?", (product_id,))
     if cur.rowcount == 0:
-        raise HTTPException(404, "Service not found")
+        raise HTTPException(404, "Product not found")
 
 
 @app.get("/", include_in_schema=False)
 def ui():
-    return FileResponse("static/index.html")
-
-
-app.mount("/static", StaticFiles(directory="static"), name="static")
+    return FileResponse(Path(__file__).with_name("index.html"))
